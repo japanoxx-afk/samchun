@@ -50,6 +50,16 @@ class CompatibilityTest(unittest.TestCase):
         self.assertEqual(self.client().auth('TesterA',False,'wrong')[0],0)
         dbbytes=self.db.read_bytes();self.assertNotIn(b'Test123',dbbytes)
         reopened=World(self.db);self.assertEqual(transport_id(reopened.accounts.authenticate('testera','Test123')[0]),a.uid)
+    def test_chat_is_not_echoed_to_its_sender(self):
+        a,b=self.client(),self.client();self.assertEqual(a.auth('TesterA')[0],2);self.assertEqual(b.auth('TesterB')[0],2)
+        message=bytearray(35);message[29:]=b'hello\0'
+        a.send(7,message);self.assertEqual(b.receive(7)[29:34],b'hello')
+        a.send(0x2b);a.s.settimeout(1);got=[]
+        try:
+            while True:
+                h=read_exact(a.s,7);read_exact(a.s,struct.unpack_from('<H',h,5)[0]-7);got.append(h[4])
+        except OSError:pass
+        self.assertIn(0x8d,got);self.assertNotIn(7,got)
     def test_lobby_rooms_chat_and_relay(self):
         a,b=self.client(),self.client();self.assertEqual(a.auth('TesterA')[0],2);self.assertEqual(b.auth('TesterB')[0],2)
         a.send(0x10);self.assertEqual(u32(a.receive(0x7f)),0)

@@ -181,6 +181,16 @@ prompt.emit('66 81 79 0b 9c 00');prompt.j('0f 84','done')
 prompt.label('neutral');prompt.emit('b8 01 00 00 00')
 prompt.label('done');prompt.emit('c3')
 prompt_bytes=prompt.finish();assert len(prompt_bytes)<=0x100
+# Shift+number (input event 0x40 -> native 5297f0) only added the stored group to
+# the selection. Follow it with the native Ctrl+number assignment (529480), which
+# stores the now merged selection: the selected units JOIN group N, and an empty
+# group is simply created. Both callees are the untouched native routines (the
+# 64-selection patch already widened them); group membership is local UI state.
+group=Code(BASE+0x2d00)
+for target_address in (0x5297f0,0x529480):
+ group.emit('ff 74 24 04');group.call(target_address);group.emit('83 c4 04')
+group.emit('c3')
+group_bytes=group.finish();assert len(group_bytes)<=0x80
 from build_hotkey_patch import build as build_hotkeys
 hotkeys=build_hotkeys(Code,BASE)
 payload=bytearray(0x10000);payload[:len(right_bytes)]=right_bytes;payload[0x100:0x100+len(target_bytes)]=target_bytes;payload[0x200:0x200+len(gather_bytes)]=gather_bytes;payload[0x400:0x400+len(produce_bytes)]=produce_bytes
@@ -189,6 +199,7 @@ payload[0x500:0x500+len(mana_bytes)]=mana_bytes
 payload[0x550:0x550+len(fallback_produce_bytes)]=fallback_produce_bytes
 payload[0x600:0x600+len(saved_bytes)]=saved_bytes;payload[0x700:0x700+len(recover_bytes)]=recover_bytes
 payload[0xc00:0xc00+len(prompt_bytes)]=prompt_bytes
+assert not any(payload[0x2d00:0x2d80]);payload[0x2d00:0x2d00+len(group_bytes)]=group_bytes
 for offset,code in hotkeys.items():payload[offset:offset+len(code)]=code
 from build_selection_patch import build as build_selection
 selection,selection_edits=build_selection(Code,b,payload)
@@ -199,7 +210,7 @@ metadata={'source_sha256':hashlib.sha256(b).hexdigest(),'section_rva':rva,'base'
 for offset,target,expected in [(0x130bb0,BASE,bytes.fromhex('ff 90 e8 01 00 00')),(0x12f3f0,BASE,bytes.fromhex('ff 90 e8 01 00 00')),(0x12f1f5,BASE+0x100,bytes.fromhex('ff 92 ec 01 00 00'))]+[(o,BASE+0x400,b'\xe8'+struct.pack('<i',0x54fef0-(0x400000+o+5))) for o in [0xf5843,0xf5887]]:
  assert b[offset:offset+len(expected)]==expected
  metadata['hooks'].append({'offset':offset,'target':target,'expected':expected.hex()})
-for offset,target,expected,kind in [(0xf58bc,BASE+0x550,'e8df9c0500','call'),(0x12c000,BASE+0xd00,'e89b770400','call'),(0x117ac0,BASE+0xf00,'a0f8d78c00','jump'),(0x659ba,BASE+0xc00,'e84111feff','call'),(0xf5793,BASE+0x800,'e8889ff5ff','call'),(0x118731,BASE+0x600,'e84a7cfeff','call'),(0x1664d0,BASE+0x700,'568bf18b06','jump')]:
+for offset,target,expected,kind in [(0xf58bc,BASE+0x550,'e8df9c0500','call'),(0x12c000,BASE+0xd00,'e89b770400','call'),(0x117ac0,BASE+0xf00,'a0f8d78c00','jump'),(0x659ba,BASE+0xc00,'e84111feff','call'),(0xf5793,BASE+0x800,'e8889ff5ff','call'),(0x118731,BASE+0x600,'e84a7cfeff','call'),(0x1664d0,BASE+0x700,'568bf18b06','jump'),(0x118206,BASE+0x2d00,'e8e5150100','call')]:
  assert b[offset:offset+5].hex()==expected
  metadata['hooks'].append({'offset':offset,'target':target,'expected':expected,'kind':kind})
 (out/'rally.bin').write_bytes(payload)
