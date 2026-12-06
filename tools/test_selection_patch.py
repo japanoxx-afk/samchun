@@ -1,9 +1,9 @@
 """Execute original selection/control-group/command loops and new dispatch hooks."""
 from pathlib import Path
-import struct,pefile
+import os,struct,pefile
 from unicorn import Uc,UC_ARCH_X86,UC_MODE_32,UC_HOOK_CODE
 from unicorn.x86_const import *
-P=pefile.PE(r'C:\Users\seo\Downloads\DGGL\Games\3KD2120g_Win\3kd2.exe')
+P=pefile.PE(os.environ.get('SAMCHUN_GAME',r'C:\Users\seo\Downloads\DGGL\Games\3KD2120g_Win\3kd2.exe'))
 def patched_image():
  data=bytearray(P.get_memory_mapped_image());m=Path('assets/selection.bin').read_bytes();off=4
  for _ in range(struct.unpack_from('<I',m)[0]):

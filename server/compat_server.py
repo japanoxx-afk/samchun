@@ -26,7 +26,7 @@ import time
 LOG = logging.getLogger('samchun')
 HEADER = struct.Struct('<IBH')
 MAX_PACKET = 1024
-SERVER_VERSION = '1.3.60'
+SERVER_VERSION = '1.3.63'
 
 # Ladder (same rule as the RhakMu lobby server / RTS ARENA site):
 # score = 1000 + 10*win - 10*loss, never below 0; order score desc, wins desc,
@@ -331,9 +331,9 @@ class World:
         put32(b, 0, cid)
         puttext(b, 4, 32, name)
         return b
-    def broadcast(self, op, body, channel=None):
+    def broadcast(self, op, body, channel=None, skip=None):
         for client in tuple(self.clients):
-            if client.uid and (channel is None or client.channel == channel):
+            if client is not skip and client.uid and (channel is None or client.channel == channel):
                 client.send(op, body)
     def room_list(self, client):
         # 0x7f: count followed by action + 207-byte native room records.
@@ -342,18 +342,35 @@ class World:
             client.send(0x7f, struct.pack('<I', 0))
         for room in rooms:
             client.send(0x7f, struct.pack('<I', 1)+b'\x01'+room['record'])
+    @staticmethod
+    def user_record(peer, viewer, action):
+        """38-byte lobby user record (native 42c610, stride 0x26).
+
+        0 id · 4 status byte · 5 action · 6 u32 · 10 viewer's own id · 14 name[16] ·
+        30/32 u16 · 34 u32.  Action 0 = add or update, 1 = remove, 2 = ignore,
+        3 = status only.  42c64a/42c698 drop a record whose +10 is not the id the
+        viewer got at login (837ca8), so the record is built per receiver.
+        Up to 1.3.62 sent action 1 for present users: the native list stayed empty.
+        """
+        b = bytearray(38)
+        put32(b, 0, peer.uid)
+        b[5] = action
+        put32(b, 6, peer.uid)
+        put32(b, 10, viewer.uid)
+        puttext(b, 14, 16, peer.name)
+        return bytes(b)
     def users(self, client):
         peers = [c for c in self.clients if c.uid and c.channel == client.channel]
         if not peers:
             client.send(0x79, struct.pack('<I', 0))
         for peer in peers:
-            b = bytearray(38)
-            put32(b, 0, peer.uid)
-            b[5] = 1
-            put32(b, 6, peer.uid)
-            put32(b, 10, client.uid)
-            puttext(b, 14, 16, peer.name)
-            client.send(0x79, struct.pack('<I', 1)+b)
+            client.send(0x79, struct.pack('<I', 1)+self.user_record(peer, client, 0))
+    def announce(self, client, action, channel=None):
+        """Tell everyone else in the channel that client arrived (0) or left (1)."""
+        channel = client.channel if channel is None else channel
+        for other in tuple(self.clients):
+            if other is not client and other.uid and other.channel == channel:
+                other.send(0x79, struct.pack('<I', 1)+self.user_record(client, other, action))
     def channel_list(self, client):
         for record in self.channels.values():
             client.send(0x8d, struct.pack('<I', 1)+b'\x01'+record)
@@ -370,10 +387,7 @@ class World:
                 else:
                     room['members'].discard(client.uid)
             if client.uid:
-                b = bytearray(38)
-                put32(b, 0, client.uid)
-                b[5] = 3
-                self.broadcast(0x79, struct.pack('<I', 1)+b, client.channel)
+                self.announce(client, 1)
 
 class LobbyHandler(socketserver.BaseRequestHandler):
     def setup(self):
@@ -470,6 +484,7 @@ class LobbyHandler(socketserver.BaseRequestHandler):
             return
         if op == 0x0d:  # lobby entered after authentication
             self.world.users(self)
+            self.world.announce(self, 0)
         elif op == 0x10:
             self.world.room_list(self)
         elif op == 0x21:
@@ -480,6 +495,7 @@ class LobbyHandler(socketserver.BaseRequestHandler):
             for peer in peers:
                 self.send(0x83, struct.pack('<I', 1)+b'\x01'+peer.record)
             self.world.users(self)
+            self.world.announce(self, 0)
         elif op == 0x2b:
             self.world.channel_list(self)
         elif op == 0x28 and len(b) == 119:
@@ -491,6 +507,7 @@ class LobbyHandler(socketserver.BaseRequestHandler):
             self.world.next_channel += 1
             record = self.world.channel_record(cid, name)
             self.world.channels[cid] = record
+            self.world.announce(self, 1)
             self.channel = cid
             self.send(0x8c, b'\x01'+bytes(4)+record)
             self.world.broadcast(0x8d, struct.pack('<I', 1)+b'\x01'+record)
@@ -500,10 +517,15 @@ class LobbyHandler(socketserver.BaseRequestHandler):
             if cid not in self.world.channels:
                 self.send(0x8c, bytes(124))
                 return
+            if cid != self.channel:
+                self.world.announce(self, 1)
             self.channel = cid
             self.send(0x8c, b'\x01'+bytes(4)+self.world.channels[cid])
             self.world.users(self)
+            self.world.announce(self, 0)
         elif op == 0x2a:
+            if self.channel != 1:
+                self.world.announce(self, 1)
             self.channel = 1
             self.send(0x8c, b'\x01'+bytes(4)+self.world.channels[1])
         elif op == 0x1e and len(b) == 485:
@@ -522,7 +544,8 @@ class LobbyHandler(socketserver.BaseRequestHandler):
             clean = bytearray(b)
             puttext(clean, 5, 16, self.name)
             clean[-1] = 0
-            self.world.broadcast(7, clean, self.channel)
+            # The client prints its own line itself (echoing it back showed it twice).
+            self.world.broadcast(7, clean, self.channel, skip=self)
         elif op == 0x0e and len(b) == 207:
             # Native game-room setup also needs its separate TCP 4901 transport.
             if any(r['owner'] is self for r in self.world.rooms.values()):
